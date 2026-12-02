@@ -22,6 +22,10 @@ int run_part_1(char* input) {
 	int length = strlen(input) - 1;
 	for (int i = 0; i < length; i++) {
 		char* next_c = strchr(waypoints, input[i]);
+		if (next_c == NULL) {
+			fprintf(stderr, "Could not find char %c in %s\n", input[i], waypoints);
+			return -1;
+		}
 		int next_pos = next_c - waypoints; 
 		if (next_pos <= pointer) {
 			distance += (next_pos + 6 - pointer);
@@ -43,9 +47,13 @@ int run_part_2(char* input) {
 	while (length > 0) {
 		int p_distance = 0;
 		char* farthest_waypoint = input;
-		int t_pointer;
+		int t_pointer = pointer;
 		for (int i = 0; i < length; i++) {
 			char* next_c = strchr(waypoints, input[i]);
+			if (next_c == NULL) {
+				fprintf(stderr, "Could not find char %c in %s\n", input[i], waypoints);
+				return -1;
+			}
 			int next_pos = next_c - waypoints; 
 			int t_distance;
 			if (next_pos <= pointer) {

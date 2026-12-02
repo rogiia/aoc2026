@@ -100,7 +100,7 @@ int AOC_READ_ARGUMENTS(int argc, char** argv, AOC_ARGUMENTS* arguments) {
 
 		if (strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0) {
 			AOC_PRINT_USAGE(argv[0]);
-			return 0;
+			return 1;
 		}
 
 		if (strcmp(arg, "-p") == 0 || strcmp(arg, "--part") == 0) {
@@ -153,6 +153,7 @@ char* AOC_READ_FILE(char* path) {
 	FILE* file = fopen(path, "r");
 	if (file == NULL) {
 		fprintf(stderr, "error reading file %s\n", path);
+		return NULL;
 	}
 
 	if (fseek(file, 0, SEEK_END) != 0) {

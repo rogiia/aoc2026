@@ -72,6 +72,7 @@ int run_part_1(char** lines, size_t line_count) {
 	AOC_MAP_STRINGINT map;
 	if(!AOC_MAP_STRINGINT_INIT(&map)) {
 		fprintf(stderr, "error initializing map\n");
+		return -1;
 	}
 
 	for (size_t i = 0; i < line_count; i++) {
@@ -97,6 +98,7 @@ int run_part_1(char** lines, size_t line_count) {
 		total = total * keys[i];
 	}
 
+	free(keys);
 	AOC_MAP_STRINGINT_FREE(&map);
 	return total;
 }
@@ -105,6 +107,7 @@ int run_part_2(char** lines, size_t line_count) {
 	AOC_MAP_STRINGINT map;
 	if(!AOC_MAP_STRINGINT_INIT(&map)) {
 		fprintf(stderr, "error initializing map\n");
+		return -1;
 	}
 
 	for (size_t i = 0; i < line_count; i++) {
@@ -130,6 +133,7 @@ int run_part_2(char** lines, size_t line_count) {
 		total = total * keys[i];
 	}
 
+	free(keys);
 	AOC_MAP_STRINGINT_FREE(&map);
 	return total;
 
@@ -152,6 +156,7 @@ int main(int argc, char **argv) {
 	}
 	size_t count = 0;
 	char** lines = AOC_SPLIT_LINES(input, &count);
+	free(input);
 
 	if (arguments.run_part_1) {
 		int result_part_1 = run_part_1(lines, count);
@@ -162,6 +167,5 @@ int main(int argc, char **argv) {
 		printf("Part 2: %d\n", result_part_2);
 	}
 
-	free(input);
 	return 0;
 }

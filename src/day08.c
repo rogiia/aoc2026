@@ -121,6 +121,7 @@ char* expand_seed_efficient(
 		i++;
 	}
 	result[password_length] = '\0';
+	free(expanded_seed);
 
 	return result;
 }

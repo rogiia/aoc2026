@@ -220,6 +220,7 @@ int deduce_corner_traces(Circuit* circuit) {
 						changes++;
 					} else if (bb) {
 						circuit->traces[y][x] = HORIZONTAL;
+						changes++;
 					}
 				} else if (bb) {
 					if (lb) {

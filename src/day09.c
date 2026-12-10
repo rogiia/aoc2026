@@ -311,7 +311,259 @@ unsigned long calc_print_time(Circuit* circuit) {
 	return total_time;
 }
 
-bool connect_all_circuit_traces(Circuit* circuit) { return true; }
+/* Candidate sets use one bit per TraceType; masks describe their connections. */
+enum { NORTH = 1, EAST = 2, SOUTH = 4, WEST = 8 };
+static const unsigned int trace_directions[] = {
+	0, 0, NORTH | SOUTH, EAST | WEST, SOUTH | EAST,
+	SOUTH | WEST, NORTH | EAST, NORTH | WEST
+};
+static const unsigned int direction[] = { NORTH, EAST, SOUTH, WEST };
+static const unsigned int opposite[] = { SOUTH, WEST, NORTH, EAST };
+
+static void* solver_alloc(size_t size) {
+	void* result = malloc(size);
+	if (result == NULL) {
+		fprintf(stderr, "error allocating circuit solver memory\n");
+		exit(1);
+	}
+	return result;
+}
+
+static bool neighbor_index(const Circuit* circuit, size_t i, int d, size_t* neighbor) {
+	size_t x = i % circuit->width;
+	size_t y = i / circuit->width;
+	if ((d == 0 && y == 0) || (d == 1 && x + 1 == circuit->width)
+		|| (d == 2 && y + 1 == circuit->height) || (d == 3 && x == 0)) {
+		return false;
+	}
+	*neighbor = d == 0 ? i - circuit->width : d == 1 ? i + 1
+		: d == 2 ? i + circuit->width : i - 1;
+	return true;
+}
+
+static bool propagate_candidates(const Circuit* circuit, unsigned char* candidates) {
+	size_t count = (size_t)circuit->width * circuit->height;
+	size_t* queue = solver_alloc(count * sizeof(*queue));
+	bool* queued = calloc(count, sizeof(*queued));
+	if (queued == NULL) {
+		fprintf(stderr, "error allocating circuit solver memory\n");
+		exit(1);
+	}
+	/* A circular queue contains at most one copy of each cell. */
+	size_t head = 0, tail = 0, pending = count;
+	for (size_t i = 0; i < count; i++) {
+		queue[i] = i;
+		queued[i] = true;
+	}
+	bool valid = true;
+	while (pending > 0 && valid) {
+		size_t i = queue[head];
+		head = (head + 1) % count;
+		pending--;
+		queued[i] = false;
+		if (candidates[i] == 0) {
+			continue; /* obstruction */
+		}
+		unsigned char allowed = candidates[i];
+		for (int d = 0; d < 4; d++) {
+			size_t n;
+			bool has_neighbor = neighbor_index(circuit, i, d, &n);
+			unsigned char other = has_neighbor ? candidates[n] : 0;
+			for (int t = VERTICAL; t <= UPTOLEFT; t++) {
+				unsigned char bit = (unsigned char)(1u << t);
+				if (!(allowed & bit)) {
+					continue;
+				}
+				bool connected = (trace_directions[t] & direction[d]) != 0;
+				bool supported = !connected && other == 0;
+				for (int u = VERTICAL; u <= UPTOLEFT && !supported; u++) {
+					if ((other & (1u << u))
+						&& connected == ((trace_directions[u] & opposite[d]) != 0)) {
+						supported = true;
+					}
+				}
+				if (!supported) {
+					allowed &= (unsigned char)~bit;
+				}
+			}
+		}
+		if (allowed == 0) {
+			valid = false;
+		} else if (allowed != candidates[i]) {
+			candidates[i] = allowed;
+			for (int d = 0; d < 4; d++) {
+				size_t n;
+				if (neighbor_index(circuit, i, d, &n) && !queued[n]) {
+					queue[tail] = n;
+					tail = (tail + 1) % count;
+					pending++;
+					queued[n] = true;
+				}
+			}
+		}
+	}
+	free(queued);
+	free(queue);
+	return valid;
+}
+
+static bool single_trace_loop(const Circuit* circuit, const unsigned char* candidates) {
+	size_t count = (size_t)circuit->width * circuit->height;
+	size_t start = count, total = 0;
+	for (size_t i = 0; i < count; i++) {
+		if (candidates[i]) {
+			start = i;
+			total++;
+		}
+	}
+	if (start == count) {
+		return false;
+	}
+	size_t current = start, previous = count, visited = 0;
+	do {
+		int t;
+		for (t = VERTICAL; t <= UPTOLEFT; t++) {
+			if (candidates[current] == (1u << t)) {
+				break;
+			}
+		}
+		if (t > UPTOLEFT || ++visited > total) {
+			return false;
+		}
+		size_t next = count;
+		for (int d = 0; d < 4; d++) {
+			size_t n;
+			if ((trace_directions[t] & direction[d])
+				&& neighbor_index(circuit, current, d, &n) && n != previous) {
+				next = n;
+				break;
+			}
+		}
+		if (next == count) {
+			return false;
+		}
+		previous = current;
+		current = next;
+	} while (current != start);
+	return visited == total;
+}
+
+/* A closed loop of fixed traces can never be joined to the remaining cells. */
+static bool has_premature_loop(const Circuit* circuit, const unsigned char* candidates) {
+	size_t count = (size_t)circuit->width * circuit->height;
+	bool* visited = calloc(count, sizeof(*visited));
+	size_t* stack = solver_alloc(count * sizeof(*stack));
+	if (visited == NULL) {
+		fprintf(stderr, "error allocating circuit solver memory\n");
+		exit(1);
+	}
+	size_t total = 0;
+	for (size_t i = 0; i < count; i++) {
+		total += candidates[i] != 0;
+	}
+	bool premature = false;
+	for (size_t i = 0; i < count && !premature; i++) {
+		unsigned char c = candidates[i];
+		if (!c || (c & (c - 1)) || visited[i]) {
+			continue;
+		}
+		size_t length = 0, pending = 0;
+		bool closed = true;
+		stack[pending++] = i;
+		visited[i] = true;
+		while (pending) {
+			size_t current = stack[--pending];
+			length++;
+			int t;
+			for (t = VERTICAL; t <= UPTOLEFT; t++) {
+				if (candidates[current] == (1u << t)) {
+					break;
+				}
+			}
+			for (int d = 0; d < 4; d++) {
+				if (!(trace_directions[t] & direction[d])) {
+					continue;
+				}
+				size_t n;
+				if (!neighbor_index(circuit, current, d, &n) || !candidates[n]
+					|| (candidates[n] & (candidates[n] - 1))) {
+					closed = false;
+				} else if (!visited[n]) {
+					visited[n] = true;
+					stack[pending++] = n;
+				}
+			}
+		}
+		if (closed && length < total) {
+			premature = true;
+		}
+	}
+	free(stack);
+	free(visited);
+	return premature;
+}
+
+static bool solve_candidates(const Circuit* circuit, unsigned char* candidates) {
+	if (!propagate_candidates(circuit, candidates) || has_premature_loop(circuit, candidates)) {
+		return false;
+	}
+	size_t count = (size_t)circuit->width * circuit->height;
+	size_t choice = count;
+	int fewest = 7;
+	for (size_t i = 0; i < count; i++) {
+		int options = 0;
+		for (int t = VERTICAL; t <= UPTOLEFT; t++) {
+			options += (candidates[i] & (1u << t)) != 0;
+		}
+		if (options > 1 && options < fewest) {
+			fewest = options;
+			choice = i;
+		}
+	}
+	if (choice == count) {
+		return single_trace_loop(circuit, candidates);
+	}
+	unsigned char* branch = solver_alloc(count);
+	for (int t = VERTICAL; t <= UPTOLEFT; t++) {
+		unsigned char bit = (unsigned char)(1u << t);
+		if (candidates[choice] & bit) {
+			memcpy(branch, candidates, count);
+			branch[choice] = bit;
+			if (solve_candidates(circuit, branch)) {
+				memcpy(candidates, branch, count);
+				free(branch);
+				return true;
+			}
+		}
+	}
+	free(branch);
+	return false;
+}
+
+bool connect_all_circuit_traces(Circuit* circuit) {
+	size_t count = (size_t)circuit->width * circuit->height;
+	if (count == 0) {
+		return false;
+	}
+	unsigned char* candidates = solver_alloc(count);
+	for (size_t i = 0; i < count; i++) {
+		TraceType t = circuit->traces[i / circuit->width][i % circuit->width];
+		candidates[i] = t == OBSTRUCTION ? 0 : t == DAMAGED ? 0xfc : (unsigned char)(1u << t);
+	}
+	bool solved = solve_candidates(circuit, candidates);
+	if (solved) {
+		for (size_t i = 0; i < count; i++) {
+			for (int t = VERTICAL; t <= UPTOLEFT; t++) {
+				if (candidates[i] == (1u << t)) {
+					circuit->traces[i / circuit->width][i % circuit->width] = (TraceType)t;
+					break;
+				}
+			}
+		}
+	}
+	free(candidates);
+	return solved;
+}
 
 unsigned long run_part_1(char** lines, size_t line_count) {
 	Circuit circuit = parse_circuit(lines, line_count);
@@ -335,19 +587,16 @@ unsigned long run_part_1(char** lines, size_t line_count) {
 unsigned long run_part_2(char** lines, size_t line_count) {
 	Circuit circuit = parse_circuit(lines, line_count);
 	printf("Circuit parsed (%d,%d)\n", circuit.height, circuit.width);
-	int changes = 1;
-	while (changes > 0) {
-		changes = deduce_traces(&circuit);
-	}
-	printf("traces deduced\n");
-
-	connect_all_circuit_traces(&circuit);
-
-	unsigned long print_time = calc_print_time(&circuit);
+	bool solved = connect_all_circuit_traces(&circuit);
+	unsigned long print_time = solved ? calc_print_time(&circuit) : 0;
 	for (size_t y = 0; y < circuit.height; y++) {
 		free(circuit.traces[y]);
 	}
 	free(circuit.traces);
+	if (!solved) {
+		fprintf(stderr, "circuit has no valid single-loop solution\n");
+		exit(1);
+	}
 	return print_time;
 }
 
